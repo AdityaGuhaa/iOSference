@@ -1,5 +1,13 @@
 # iOSference
 
+<p align="center">
+  <a href="https://youtube.com/shorts/8xFV0_iFPEk?feature=share">
+    <img src="https://i.ytimg.com/vi/8xFV0_iFPEk/maxresdefault.jpg" alt="iOSference answering a question about a photo on an iPhone XS. Opens the preview video on YouTube." width="720">
+  </a>
+  <br>
+  <a href="https://youtube.com/shorts/8xFV0_iFPEk?feature=share"><b>▶ Watch the app preview, recorded on an iPhone XS</b></a>
+</p>
+
 > **Under development.** iOSference is being built by Aditya Guha and is not finished yet. Features may change or break.
 
 **The minimum device is the iPhone XS.** The app is being built and tested on that exact phone, on purpose: if it runs on Apple hardware from 2018, it is expected to run on newer iPhones too, including the latest ones. Newer models have not been tested yet.
