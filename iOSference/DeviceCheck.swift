@@ -7,8 +7,13 @@ import SwiftUI
 enum DeviceCheck {
     private static let folder = URL.temporaryDirectory.appending(path: "check")
 
+    /// What the next chat that opens shows in its composer.
+    static var drafts: [DraftAttachment] = []
+    static var offersVision = false
+
     static func runIfRequested(_ app: AppModel) async {
         if CommandLine.arguments.contains("--speed") { await speed(app) }
+        if CommandLine.arguments.contains("--attachments") { await attachments(app) }
         guard CommandLine.arguments.contains("--check") else { return }
         try? FileManager.default.removeItem(at: folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -83,7 +88,7 @@ enum DeviceCheck {
     private static func speed(_ app: AppModel) async {
         app.chats.use(folder: folder.appending(path: "chats"))
         let only = ProcessInfo.processInfo.environment["CHECK_MODEL"]
-        for model in ModelInfo.all where app.models.state(model.id) == .ready && (only == nil || only == model.id) {
+        for model in ModelInfo.all where app.models.state(model.weights.id) == .ready && (only == nil || only == model.id) {
             var start = Date()
             await app.open(model)
             check(app.active == model, "\(model.size) opens in \(Date.now.timeIntervalSince(start)) s, \(memory())")
@@ -101,6 +106,99 @@ enum DeviceCheck {
         exit(0)
     }
 
+    /// Sends the files in tmp/input through the same steps as the + button, with the model in CHECK_MODEL.
+    private static func attachments(_ app: AppModel) async {
+        let input = URL.temporaryDirectory.appending(path: "input")
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        app.chats.use(folder: folder.appending(path: "chats"))
+        let only = ProcessInfo.processInfo.environment["CHECK_MODEL"]
+        let model = ModelInfo.all.first { $0.id == only } ?? ModelInfo.all[0]
+        await app.open(model)
+        check(app.canSeeImages, "\(model.size) has image support")
+
+        func ask(_ file: String, _ question: String, expect: String, then follow: (String, String)? = nil, shot name: String? = nil) async {
+            do {
+                var start = Date()
+                let url = input.appending(path: file)
+                let draft = try await Task.detached { try DraftAttachment.file(url) }.value
+                let prepared = Date.now.timeIntervalSince(start)
+                app.startChat()
+                await pause(0.6)
+                let chat = app.chats.chats[0]
+                start = Date()
+                async let sent = app.send(question, with: [draft], in: chat)
+                await pause(3)
+                if let name { shot("\(name)-reading") }
+                let ok = await sent
+                await pause(0.6)
+                if let name { shot(name) }
+                let reply = chat.messages.last?.text ?? ""
+                check(ok && reply.localizedCaseInsensitiveContains(expect), "\(file): prepared in \(String(format: "%.1f", prepared)) s, answered in \(String(format: "%.1f", Date.now.timeIntervalSince(start))) s, portion \(chat.messages.first?.attachments?.first?.portion ?? 1), context \(chat.contextUsed), \(memory()): \(reply.prefix(150))")
+                if let follow {
+                    let other = app.chats.newChat() // makes the first chat reload from its saved memory
+                    app.path = [other.id]
+                    await pause(1)
+                    app.path = [chat.id]
+                    await pause(0.5)
+                    start = Date()
+                    let again = await app.send(follow.0, in: chat)
+                    check(again && chat.messages.last?.text.localizedCaseInsensitiveContains(follow.1) == true, "reopened and asked again in \(String(format: "%.1f", Date.now.timeIntervalSince(start))) s: \(chat.messages.last?.text.prefix(120) ?? "")")
+                }
+            } catch { check(false, "\(file): \(error.localizedDescription)") }
+        }
+        // A test copy from before the smaller format was used.
+        try? FileManager.default.removeItem(at: .documentsDirectory.appending(path: "Qwen3.5-2B-vision-F16.gguf"))
+        if only == ModelInfo.all[0].id {
+            drafts = ["tiger.jpg", "text.pdf"].compactMap { try? DraftAttachment.file(input.appending(path: $0)) }
+            app.startChat()
+            await pause(1.2); shot("18-composer")
+            drafts = []
+            app.models.show(.missing, for: model.vision.id)
+            offersVision = true
+            app.startChat()
+            await pause(1.5); shot("19-vision")
+            app.models.show(.downloading(0.42), for: model.vision.id)
+            await pause(0.6); shot("19-vision-downloading")
+            offersVision = false
+            app.models.register(model.vision)
+            app.path = []
+            await pause(1)
+            for (file, low, high) in [("huge.txt", 0.09, 0.11), ("book.pdf", 0.1, 0.6)] {
+                let start = Date()
+                let draft = try? await Task.detached { try DraftAttachment.file(input.appending(path: file)) }.value
+                guard case .document(let text, let portion)? = draft?.content else { check(false, "\(file) opens"); continue }
+                check(portion > low && portion < high, "\(file): \(text.count) characters are \(Int(portion * 100))% of it, prepared in \(String(format: "%.1f", Date.now.timeIntervalSince(start))) s, \(memory())")
+            }
+        }
+        await ask("tiger.jpg", "What shape is this, and what word is written?", expect: "tiger", then: ("What colour is the shape?", "red"), shot: "20-picture")
+        await ask("text.pdf", "Who is the invoice from? Reply with the name only.", expect: "Bluebird", shot: "21-document")
+        if only == ModelInfo.all[0].id {
+            await ask("scan.pdf", "Who is the invoice from? Reply with the name only.", expect: "Bluebird")
+            await ask("word.docx", "Who is the invoice from? Reply with the name only.", expect: "Bluebird")
+            await ask("long.txt", "What is the secret word at the start of the document? Reply with the word only.", expect: "Marigold", shot: "22-long")
+            for (file, error) in [("locked.pdf", DraftAttachment.Failure.locked), ("junk.bin", .unsupported), ("fake.docx", .unreadable), ("empty.txt", .empty)] {
+                do { _ = try DraftAttachment.file(input.appending(path: file)); check(false, "\(file) is refused") }
+                catch let e { check(e.localizedDescription == error.localizedDescription, "\(file) is refused: \(e.localizedDescription)") }
+            }
+        }
+        let wide = input.appending(path: "vision-f16.gguf")
+        if FileManager.default.fileExists(atPath: wide.path) {
+            let small = input.appending(path: "vision-q8.gguf"), start = Date()
+            let done = await Task.detached { engine_shrink_vision(wide.path, small.path) }.value
+            let same = FileManager.default.contentsEqual(atPath: small.path, andPath: model.vision.file.path)
+            check(done && same, "converts the vision file on the phone in \(String(format: "%.1f", Date.now.timeIntervalSince(start))) s, same result as on the Mac, \(memory())")
+            try? FileManager.default.removeItem(at: wide)
+            try? FileManager.default.removeItem(at: small)
+        }
+        let left = folder.appending(path: "chats")
+        for chat in app.chats.history { app.delete(chat) }
+        check((try? FileManager.default.contentsOfDirectory(atPath: left.path))?.isEmpty == true, "deleting chats removes their pictures")
+        if CommandLine.arguments.contains("--clean") { try? FileManager.default.removeItem(at: input) }
+        print("CHECK done"); fflush(stdout)
+        exit(0)
+    }
+
     static func memory() -> String {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -113,7 +211,7 @@ enum DeviceCheck {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["CHECK_URL"].flatMap(URL.init(string:)), let sha = env["CHECK_SHA"], let bytes = env["CHECK_BYTES"].flatMap(Int64.init) else { return }
         for (id, hash, name) in [("check-good", sha, "good"), ("check-bad", String(repeating: "0", count: 64), "damaged")] {
-            let model = ModelInfo(id: id, name: "", size: "", summary: "", source: url, fileName: "\(id).tmp", bytes: bytes, sha256: hash)
+            let model = ModelFile(id: id, source: url, fileName: "\(id).tmp", bytes: bytes, sha256: hash)
             app.models.register(model)
             app.models.download(model)
             for _ in 0..<60 {

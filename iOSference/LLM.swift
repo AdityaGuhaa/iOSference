@@ -3,18 +3,25 @@ import Foundation
 /// Runs the C engine on its own serial queue so the interface never blocks.
 final class LLM: @unchecked Sendable {
     enum Failure: LocalizedError {
-        case load, tooLong, generation
+        case load, tooLong, generation, noVision
 
         var errorDescription: String? {
             switch self {
             case .load: "The model could not be opened. Your iPhone may be low on memory."
             case .tooLong: "That message is too long for the model. Try a shorter one."
             case .generation: "The model couldn't reply. Try sending that again."
+            case .noVision: "This model needs its image support download before it can see pictures."
             }
         }
     }
 
-    struct Turn: Sendable { let message: String, reply: String }
+    struct Turn: Sendable {
+        let message: String
+        var images: [String] = []
+        /// Remembered when older messages have to be dropped.
+        var isImportant = false
+        var reply = ""
+    }
 
     /// The conversation limit, in tokens.
     static let context: Int32 = 8192
@@ -59,23 +66,26 @@ final class LLM: @unchecked Sendable {
     }
 
     /// Streams the reply. Ends with `.done`, also when the reply is stopped.
-    func send(_ message: String, maxTokens: Int32 = 1024) -> AsyncThrowingStream<Event, Error> {
+    func send(_ turn: Turn, maxTokens: Int32 = 1024) -> AsyncThrowingStream<Event, Error> {
         engine_clear_cancel(handle)
         return AsyncThrowingStream { stream in
             queue.async { [self] in
                 let sink = Sink(stream)
                 var stats = engine_stats()
                 let result = withExtendedLifetime(sink) {
-                    engine_chat(handle, message, maxTokens, { text, data in
-                        guard let text, let data else { return }
-                        Unmanaged<Sink>.fromOpaque(data).takeUnretainedValue().stream.yield(.text(String(cString: text)))
-                    }, Unmanaged.passUnretained(sink).toOpaque(), &stats)
+                    Self.withMessages([turn]) { message in
+                        engine_chat(handle, message, maxTokens, { text, data in
+                            guard let text, let data else { return }
+                            Unmanaged<Sink>.fromOpaque(data).takeUnretainedValue().stream.yield(.text(String(cString: text)))
+                        }, Unmanaged.passUnretained(sink).toOpaque(), &stats)
+                    }
                 }
                 switch result {
                 case ENGINE_OK, ENGINE_CANCELLED:
                     stream.yield(.done(stats))
                     stream.finish()
                 case ENGINE_TOO_LONG: stream.finish(throwing: Failure.tooLong)
+                case ENGINE_NO_VISION: stream.finish(throwing: Failure.noVision)
                 default: stream.finish(throwing: Failure.generation)
                 }
             }
@@ -85,12 +95,42 @@ final class LLM: @unchecked Sendable {
     /// Makes the given turns the current conversation, from saved memory if there is any.
     func restore(_ turns: [Turn], savedAt file: URL) async {
         await run { [self] in
-            let messages = turns.map { strdup($0.message) }, replies = turns.map { strdup($0.reply) }
-            defer { (messages + replies).forEach { free($0) } }
-            _ = engine_restore(handle, messages.map { UnsafePointer($0) }, replies.map { UnsafePointer($0) }, Int32(turns.count),
-                               FileManager.default.fileExists(atPath: file.path) ? file.path : nil)
+            let replies = turns.map { strdup($0.reply) }
+            defer { replies.forEach { free($0) } }
+            Self.withMessages(turns) { messages in
+                _ = engine_restore(handle, messages, replies.map { UnsafePointer($0) }, Int32(turns.count),
+                                   FileManager.default.fileExists(atPath: file.path) ? file.path : nil)
+            }
         }
     }
+
+    /// Passes turns to C. The pointers are only valid inside `body`.
+    private static func withMessages<T>(_ turns: [Turn], _ body: (UnsafePointer<engine_message>?) -> T) -> T {
+        var strings: [UnsafeMutablePointer<CChar>?] = [], lists: [UnsafeMutablePointer<UnsafePointer<CChar>?>] = []
+        defer { strings.forEach { free($0) }; lists.forEach { $0.deallocate() } }
+        let messages = turns.map { turn in
+            let list = UnsafeMutablePointer<UnsafePointer<CChar>?>.allocate(capacity: max(1, turn.images.count))
+            lists.append(list)
+            for (i, path) in turn.images.enumerated() {
+                strings.append(strdup(path))
+                list[i] = UnsafePointer(strings.last!)
+            }
+            strings.append(strdup(turn.message))
+            return engine_message(text: UnsafePointer(strings.last!), images: UnsafePointer(list), n_images: Int32(turn.images.count), keep: turn.isImportant)
+        }
+        return messages.withUnsafeBufferPointer { body($0.baseAddress) }
+    }
+
+    /// The file that lets the model see pictures, if it is on the phone.
+    func setVision(_ file: URL?) async { await run { [self] in engine_set_vision(handle, file?.path) } }
+
+    /// The longest start of a text that fits in a number of tokens.
+    func fit(_ text: String, tokens: Int) async -> String {
+        await run { [self] in String(decoding: text.utf8.prefix(Int(engine_fit(handle, text, Int32(tokens)))), as: UTF8.self) }
+    }
+
+    /// How much of the current message has been read, from 0 to 1.
+    var progress: Double { Double(engine_progress(handle)) }
 
     func save(to file: URL) async -> Bool { await run { [self] in engine_save(handle, file.path) } }
 

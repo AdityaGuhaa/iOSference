@@ -14,17 +14,26 @@ set(GGML_ACCELERATE ON CACHE BOOL "" FORCE)
 set(GGML_BLAS ON CACHE BOOL "" FORCE)
 set(GGML_BLAS_VENDOR Apple CACHE STRING "" FORCE)
 
-# llama.cpp's src/ expects this from its top-level project; it only sets warnings and sanitizers.
+# llama.cpp's folders expect these from its top-level project. They only set warnings and
+# collect licence texts for its own programs.
 function(llama_add_compile_flags)
+endfunction()
+function(license_add_file)
 endfunction()
 
 set(LLAMA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../vendor/llama.cpp)
 add_subdirectory(${LLAMA_DIR}/ggml ggml)
 add_subdirectory(${LLAMA_DIR}/src llama)
 
-add_library(engine STATIC engine.cpp)
+# Image input. Video needs an external program, which iOS does not have.
+set(LLAMA_SUBPROCESS OFF)
+set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
+add_subdirectory(${LLAMA_DIR}/vendor vendor)
+add_subdirectory(${LLAMA_DIR}/tools/mtmd mtmd)
+
+add_library(engine STATIC engine.cpp shrink.cpp)
 target_include_directories(engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(engine PUBLIC llama)
+target_link_libraries(engine PUBLIC llama mtmd)
 target_compile_options(engine PRIVATE -Wall -Wextra -Wno-deprecated-declarations)
 
 if (NOT IOS)

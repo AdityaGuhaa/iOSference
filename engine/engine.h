@@ -23,7 +23,15 @@ typedef enum {
     ENGINE_CANCELLED = 1,
     ENGINE_TOO_LONG = 2, // the message does not fit in the context
     ENGINE_FAILED = 3,
+    ENGINE_NO_VISION = 4, // the message has images but no usable vision file is set
 } engine_result;
+
+typedef struct {
+    const char * text;
+    const char * const * images; // paths of JPEG or PNG files
+    int n_images;
+    bool keep; // holds an attachment: remember it when older turns are dropped
+} engine_message;
 
 // Receives complete UTF-8 text.
 typedef void (*engine_text_fn)(const char * text, void * user_data);
@@ -31,10 +39,16 @@ typedef void (*engine_text_fn)(const char * text, void * user_data);
 engine * engine_load(const char * model_path, int n_ctx, int n_threads);
 void     engine_free(engine * e);
 
+// Sets the file that lets the model see images, or NULL. It is only held in memory while an image is read.
+void engine_set_vision(engine * e, const char * vision_path);
+
+// Rewrites a 16-bit vision file with 8-bit weights: half the size, and much faster on the A12.
+bool engine_shrink_vision(const char * from, const char * to);
+
 // Replaces the conversation with n earlier turns. If state_path holds the memory saved
 // for exactly these turns it is loaded, otherwise the turns are read again when needed.
 // Pass n = 0 to start a new conversation. Returns true if the saved memory was used.
-bool engine_restore(engine * e, const char * const * messages, const char * const * replies, int n, const char * state_path);
+bool engine_restore(engine * e, const engine_message * messages, const char * const * replies, int n, const char * state_path);
 // Saves the model's memory of the conversation. Returns false if there is nothing to save.
 bool engine_save(engine * e, const char * state_path);
 // Does slow work ahead of the next message: reads restored turns, or drops the oldest
@@ -43,9 +57,14 @@ engine_result engine_warm(engine * e);
 void engine_set_threads(engine * e, int n_threads);
 
 // Runs one turn. Blocks until the reply ends. The conversation is kept.
-engine_result engine_chat(engine * e, const char * message, int max_tokens,
+engine_result engine_chat(engine * e, const engine_message * message, int max_tokens,
                           engine_text_fn on_text, void * user_data, engine_stats * stats);
 
+// Length in bytes of the longest start of text that fits in max_tokens.
+int engine_fit(engine * e, const char * text, int max_tokens);
+
+// Safe to call from any thread. How much of the current input has been read, from 0 to 1.
+float engine_progress(engine * e);
 // Safe to call from any thread. Stops the engine_chat call in progress.
 void engine_cancel(engine * e);
 // Call before queueing engine_chat, so that a cancel sent early is not lost.

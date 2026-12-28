@@ -2,30 +2,53 @@ import CryptoKit
 import Foundation
 import Observation
 
+/// A file to download, pinned to an exact version by its checksum.
+struct ModelFile: Identifiable, Hashable, Sendable {
+    let id: String
+    let source: URL
+    let fileName: String
+    let bytes: Int64
+    let sha256: String
+    /// The size once installed, if the file is converted to a smaller format after the download.
+    var shrunkBytes: Int64?
+
+    var file: URL { .documentsDirectory.appending(path: fileName) }
+    var size: String { bytes.formatted(.byteCount(style: .file)) }
+}
+
 struct ModelInfo: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     let size: String
     let summary: String
-    let source: URL
-    let fileName: String
-    let bytes: Int64
-    let sha256: String
+    let weights: ModelFile
+    /// Lets the model see pictures. Optional, because it takes extra space.
+    let vision: ModelFile
 
-    var file: URL { .documentsDirectory.appending(path: fileName) }
-    var downloadSize: String { bytes.formatted(.byteCount(style: .file)) }
+    private static let hub = "https://huggingface.co"
 
     static let all = [
         ModelInfo(id: "qwen3.5-0.8b", name: "Qwen3.5", size: "0.8B",
                   summary: "Fastest. Good for quick questions and rewriting.",
-                  source: URL(string: "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf")!,
-                  fileName: "Qwen3.5-0.8B-Q4_K_M.gguf", bytes: 532_517_120,
-                  sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"),
+                  weights: ModelFile(id: "qwen3.5-0.8b",
+                                     source: URL(string: "\(hub)/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf")!,
+                                     fileName: "Qwen3.5-0.8B-Q4_K_M.gguf", bytes: 532_517_120,
+                                     sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"),
+                  vision: ModelFile(id: "qwen3.5-0.8b-vision",
+                                    source: URL(string: "\(hub)/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/mmproj-Qwen3.5-0.8B-Q8_0.gguf")!,
+                                    fileName: "Qwen3.5-0.8B-vision-Q8_0.gguf", bytes: 115_923_616,
+                                    sha256: "6c956be1be0cedf25f0c0452c0ec3d084608a5207ffca064f28ced88ace4d84d")),
         ModelInfo(id: "qwen3.5-2b", name: "Qwen3.5", size: "2B",
                   summary: "Smarter. Better answers, but slower to reply.",
-                  source: URL(string: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf")!,
-                  fileName: "Qwen3.5-2B-Q4_K_M.gguf", bytes: 1_280_835_840,
-                  sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),
+                  weights: ModelFile(id: "qwen3.5-2b",
+                                     source: URL(string: "\(hub)/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf")!,
+                                     fileName: "Qwen3.5-2B-Q4_K_M.gguf", bytes: 1_280_835_840,
+                                     sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),
+                  vision: ModelFile(id: "qwen3.5-2b-vision",
+                                    source: URL(string: "\(hub)/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/mmproj-F16.gguf")!,
+                                    fileName: "Qwen3.5-2B-vision-Q8_0.gguf", bytes: 668_227_264,
+                                    sha256: "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7",
+                                    shrunkBytes: 361_525_088)),
     ]
 }
 
@@ -41,7 +64,7 @@ final class ModelStore: NSObject {
     private(set) var states: [String: State] = [:]
     @ObservationIgnored private var tasks: [String: URLSessionDownloadTask] = [:]
     @ObservationIgnored private var resumeData: [String: Data] = [:]
-    @ObservationIgnored private var catalog: [String: ModelInfo] = [:]
+    @ObservationIgnored private var catalog: [String: ModelFile] = [:]
     @ObservationIgnored private var backgroundDone: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var backgroundFinished = false
     @ObservationIgnored private lazy var session: URLSession = {
@@ -52,7 +75,7 @@ final class ModelStore: NSObject {
 
     override init() {
         super.init()
-        ModelInfo.all.forEach(register)
+        ModelInfo.all.flatMap { [$0.weights, $0.vision] }.forEach(register)
         Task {
             // Pick up downloads that were running when the app last closed.
             for case let task as URLSessionDownloadTask in await session.allTasks where task.state == .running {
@@ -63,10 +86,10 @@ final class ModelStore: NSObject {
         }
     }
 
-    func register(_ model: ModelInfo) {
+    func register(_ model: ModelFile) {
         catalog[model.id] = model
         let size = (try? FileManager.default.attributesOfItem(atPath: model.file.path)[.size] as? Int64) ?? 0
-        if size == model.bytes {
+        if size == model.shrunkBytes ?? model.bytes {
             states[model.id] = .ready
         } else if FileManager.default.fileExists(atPath: Self.incoming(model.id).path) {
             check(model)
@@ -77,11 +100,11 @@ final class ModelStore: NSObject {
 
     func state(_ id: String) -> State { states[id] ?? .missing }
 
-    func download(_ model: ModelInfo) {
+    func download(_ model: ModelFile) {
         let free = (try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? .max
-        guard free > model.bytes + 300_000_000 else {
-            states[model.id] = .failed("Not enough free space. You need about \(model.downloadSize).")
+        guard free > model.bytes + (model.shrunkBytes ?? 0) + 300_000_000 else {
+            states[model.id] = .failed("Not enough free space. You need about \(model.size).")
             return
         }
         let task = resumeData.removeValue(forKey: model.id).map { session.downloadTask(withResumeData: $0) }
@@ -92,12 +115,12 @@ final class ModelStore: NSObject {
         task.resume()
     }
 
-    func cancel(_ model: ModelInfo) {
+    func cancel(_ model: ModelFile) {
         tasks.removeValue(forKey: model.id)?.cancel()
         states[model.id] = .missing
     }
 
-    func remove(_ model: ModelInfo) {
+    func remove(_ model: ModelFile) {
         try? FileManager.default.removeItem(at: model.file)
         states[model.id] = .missing
     }
@@ -108,13 +131,21 @@ final class ModelStore: NSObject {
         backgroundFinished = false
     }
 
-    private func check(_ model: ModelInfo) {
+    private func check(_ model: ModelFile) {
         states[model.id] = .checking
         let incoming = Self.incoming(model.id)
         Task {
-            let valid = await Task.detached { Self.sha256(of: incoming) == model.sha256 }.value
+            let checked = await Task.detached { () -> URL? in
+                guard Self.sha256(of: incoming) == model.sha256 else { return nil }
+                guard model.shrunkBytes != nil else { return incoming }
+                let small = incoming.appendingPathExtension("small")
+                defer { try? FileManager.default.removeItem(at: incoming) }
+                if engine_shrink_vision(incoming.path, small.path) { return small }
+                try? FileManager.default.removeItem(at: small)
+                return nil
+            }.value
             try? FileManager.default.removeItem(at: model.file)
-            if valid, (try? FileManager.default.moveItem(at: incoming, to: model.file)) != nil {
+            if let checked, (try? FileManager.default.moveItem(at: checked, to: model.file)) != nil {
                 model.file.excludeFromBackup()
                 states[model.id] = .ready
             } else {

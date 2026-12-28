@@ -7,6 +7,7 @@ struct Message: Identifiable, Codable {
     let role: Role
     var text: String
     var tokensPerSecond: Double?
+    var attachments: [Attachment]?
 }
 
 @Observable
@@ -30,10 +31,6 @@ final class Chat: Identifiable {
 
     var preview: String {
         (messages.last?.text ?? "").replacing(/[*#`]+/, with: "").replacing(/\s+/, with: " ")
-    }
-
-    var turns: [LLM.Turn] {
-        stride(from: 0, to: messages.count - 1, by: 2).map { .init(message: messages[$0].text, reply: messages[$0 + 1].text) }
     }
 }
 
@@ -85,7 +82,35 @@ final class ChatStore {
         try JSONEncoder().encode(saved).write(to: file(chat.id), options: [.atomic, .completeFileProtectionUnlessOpen])
     }
 
+    /// What the model has to know about a chat: each message with its reply.
+    func turns(of chat: Chat) -> [LLM.Turn] {
+        stride(from: 0, to: chat.messages.count - 1, by: 2).map {
+            var turn = turn(for: chat.messages[$0], in: chat)
+            turn.reply = chat.messages[$0 + 1].text
+            return turn
+        }
+    }
+
+    func turn(for message: Message, in chat: Chat) -> LLM.Turn {
+        let attachments = message.attachments ?? []
+        let documents = attachments.compactMap { a in a.text.map { "[Document: \(a.name)]\n\($0)\n[End of document]\n\n" } }
+        return LLM.Turn(message: documents.joined() + message.text,
+                        images: attachments.filter { $0.kind == .image }.map { imageFile($0, in: chat).path },
+                        isImportant: !attachments.isEmpty)
+    }
+
+    func imageFile(_ attachment: Attachment, in chat: Chat) -> URL {
+        folder.appending(path: chat.id.uuidString).appending(path: "\(attachment.id.uuidString).jpg")
+    }
+
+    func saveImage(_ jpeg: Data, for attachment: Attachment, in chat: Chat) throws {
+        let file = imageFile(attachment, in: chat)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try jpeg.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+    }
+
     func delete(_ chat: Chat) {
+        try? FileManager.default.removeItem(at: folder.appending(path: chat.id.uuidString))
         try? FileManager.default.removeItem(at: file(chat.id))
         chats.removeAll { $0.id == chat.id }
     }

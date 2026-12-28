@@ -62,9 +62,9 @@ struct WelcomeView: View {
             .padding(.top, 28)
             .padding(.bottom, 16)
             ForEach(ModelInfo.all) { model in
-                ModelCard(model: model, state: app.models.state(model.id), isSelected: model == selected) { selected = model }
+                ModelCard(model: model, state: app.models.state(model.weights.id), seesImages: app.models.state(model.vision.id) == .ready, isSelected: model == selected) { selected = model }
                     .contextMenu {
-                        if app.models.state(model.id) == .ready {
+                        if app.models.state(model.weights.id) == .ready {
                             Button("Remove from iPhone", systemImage: "trash", role: .destructive) { Task { await app.remove(model) } }
                         }
                     }
@@ -75,11 +75,11 @@ struct WelcomeView: View {
     }
 
     @ViewBuilder private var continueButton: some View {
-        let state = app.models.state(selected.id)
+        let state = app.models.state(selected.weights.id)
         VStack(spacing: 10) {
             switch state {
             case .downloading:
-                Button("Cancel Download") { app.models.cancel(selected) }.buttonStyle(.wide(filled: false))
+                Button("Cancel Download") { app.models.cancel(selected.weights) }.buttonStyle(.wide(filled: false))
             case .checking:
                 Button("Checking Download…") {}.buttonStyle(.wide).disabled(true)
             case .ready:
@@ -89,7 +89,7 @@ struct WelcomeView: View {
                 .buttonStyle(.wide)
                 .disabled(app.isLoading)
             case .missing, .failed:
-                Button("Download · \(selected.downloadSize)") { app.models.download(selected) }.buttonStyle(.wide)
+                Button("Download · \(selected.weights.size)") { app.models.download(selected.weights) }.buttonStyle(.wide)
             }
         }
         .padding(.horizontal, 20)
@@ -115,6 +115,7 @@ struct WelcomeView: View {
 private struct ModelCard: View {
     let model: ModelInfo
     let state: ModelStore.State
+    let seesImages: Bool
     let isSelected: Bool
     let select: () -> Void
 
@@ -151,8 +152,8 @@ private struct ModelCard: View {
 
     @ViewBuilder private var status: some View {
         switch state {
-        case .ready: Label("On this iPhone", systemImage: "checkmark")
-        case .missing: Label("\(model.downloadSize) download", systemImage: "arrow.down.circle")
+        case .ready: Label(seesImages ? "On this iPhone · Sees images" : "On this iPhone", systemImage: "checkmark")
+        case .missing: Label("\(model.weights.size) download", systemImage: "arrow.down.circle")
         case .downloading(let part):
             HStack(spacing: 10) {
                 ProgressView(value: part)

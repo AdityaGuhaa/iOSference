@@ -9,6 +9,8 @@ A private chat app that runs a language model entirely on your iPhone. The inter
 ## Features
 
 - Choose between two models and download them inside the app
+- Ask about photos, from the camera or your library
+- Ask about documents: PDF (including scans), Word, RTF and text files
 - Keep several chats, stored only on the phone and left out of backups
 - Stop a reply at any time, and pick up old chats where you left them
 
@@ -16,10 +18,12 @@ A private chat app that runs a language model entirely on your iPhone. The inter
 
 The models are not included in this repo. The app downloads them from Hugging Face and checks each file before using it.
 
-| Model | Download | Good for |
-| --- | --- | --- |
-| [Qwen3.5 0.8B](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF) | 533 MB | Fast replies, quick questions and rewriting |
-| [Qwen3.5 2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) | 1.28 GB | Better answers, but slower |
+| Model | Download | Extra download for images | Good for |
+| --- | --- | --- | --- |
+| [Qwen3.5 0.8B](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF) | 533 MB | 116 MB | Fast replies, quick questions and rewriting |
+| [Qwen3.5 2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) | 1.28 GB | 668 MB | Better answers, but slower |
+
+The image download is optional, and the app offers it the first time you add a photo. For the 2B model, the app then shrinks the file to 362 MB.
 
 ## Build and run
 
@@ -70,7 +74,13 @@ Run the behaviour checks. The second argument is a temporary file, which is over
 build/mac/engine-test path/to/Qwen3.5-0.8B-Q4_K_M.gguf /tmp/engine-test.state
 ```
 
-The checks ask a real model, so its wording varies and one can occasionally fail by chance. Run them again before looking for a bug.
+To include the image checks, add a vision file and a picture of a red circle with the word TIGER in it:
+
+```bash
+build/mac/engine-test path/to/Qwen3.5-0.8B-Q4_K_M.gguf /tmp/engine-test.state path/to/vision.gguf path/to/picture.png
+```
+
+Known issue: with the 0.8B model, "stops mid reply" fails because the model finishes its reply before the check stops it. Stopping itself works.
 
 ## Layout
 
@@ -85,12 +95,14 @@ The checks ask a real model, so its wording varies and one can occasionally fail
 - **CPU only.** The A12's GPU lacks features llama.cpp needs, so Metal is off.
 - **Two threads.** The A12 has two fast cores, and more threads do not help.
 - **8,192-token context.** When a chat gets close to the limit, the oldest turns are dropped from the model's memory. They stay visible in the chat.
+- **Images and documents.** You can add up to three to a message. Photos are shrunk and read by the model. Only a document's text is used, and long documents are cut to the part that fits, which the chat shows.
 - **Saved memory.** The model's memory of recent chats is cached, so reopening one does not mean reading it all again.
 
 ## Credits
 
 - **[Qwen](https://huggingface.co/Qwen)** made the language models that power this app: [Qwen3.5 0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) and [Qwen3.5 2B](https://huggingface.co/Qwen/Qwen3.5-2B), released under the Apache 2.0 license. Thank you to the Qwen team for making them openly available.
-- **[Unsloth](https://huggingface.co/unsloth)** converted the models to the smaller files that the app downloads.
+- **[Unsloth](https://huggingface.co/unsloth)** converted the models, and the 2B model's image support, to the files that the app downloads.
+- **[ggml-org](https://huggingface.co/ggml-org)** converted the 0.8B model's image support.
 - **[llama.cpp](https://github.com/ggml-org/llama.cpp)** by the ggml authors runs the models on the phone, under the MIT license.
 
 iOSference is an independent project and is not affiliated with or endorsed by any of them.
