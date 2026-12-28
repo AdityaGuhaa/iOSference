@@ -1,5 +1,9 @@
 # iOSference
 
+> **Under development.** iOSference is being built by Aditya Guha and is not finished yet. Features may change or break.
+
+**The minimum device is the iPhone XS.** The app is being built and tested on that exact phone, on purpose: if it runs on Apple hardware from 2018, it is expected to run on newer iPhones too, including the latest ones. Newer models have not been tested yet.
+
 A private chat app that runs a language model entirely on your iPhone. The internet is only needed once, to download a model. It is a SwiftUI app over a small C++ engine built on [llama.cpp](https://github.com/ggml-org/llama.cpp), tuned for the A12 chip in the iPhone XS and XR.
 
 ## Features
@@ -22,7 +26,7 @@ The models are not included in this repo. The app downloads them from Hugging Fa
 You need:
 
 - A Mac with Xcode and CMake 3.28 or newer (`brew install cmake`)
-- An iPhone running iOS 17 or later. The project does not build for the simulator.
+- An iPhone XS or newer, running iOS 17 or later. The project does not build for the simulator.
 - An Apple account added to Xcode, for signing
 
 1. Clone the repo with llama.cpp included:
@@ -82,3 +86,11 @@ The checks ask a real model, so its wording varies and one can occasionally fail
 - **Two threads.** The A12 has two fast cores, and more threads do not help.
 - **8,192-token context.** When a chat gets close to the limit, the oldest turns are dropped from the model's memory. They stay visible in the chat.
 - **Saved memory.** The model's memory of recent chats is cached, so reopening one does not mean reading it all again.
+
+## License
+
+Copyright © 2026 Aditya Guha. All rights reserved.
+
+You are welcome to read the code, but you need written permission to copy, change, distribute or use it. The build steps above are for people who have that permission. This applies to every commit in this repo, including those made before the license was added. See [LICENSE](LICENSE).
+
+llama.cpp and the models are separate work under their own licenses.
