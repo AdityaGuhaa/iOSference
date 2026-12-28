@@ -87,6 +87,14 @@ The checks ask a real model, so its wording varies and one can occasionally fail
 - **8,192-token context.** When a chat gets close to the limit, the oldest turns are dropped from the model's memory. They stay visible in the chat.
 - **Saved memory.** The model's memory of recent chats is cached, so reopening one does not mean reading it all again.
 
+## Credits
+
+- **[Qwen](https://huggingface.co/Qwen)** made the language models that power this app: [Qwen3.5 0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) and [Qwen3.5 2B](https://huggingface.co/Qwen/Qwen3.5-2B), released under the Apache 2.0 license. Thank you to the Qwen team for making them openly available.
+- **[Unsloth](https://huggingface.co/unsloth)** converted the models to the smaller files that the app downloads.
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** by the ggml authors runs the models on the phone, under the MIT license.
+
+iOSference is an independent project and is not affiliated with or endorsed by any of them.
+
 ## License
 
 Copyright © 2026 Aditya Guha. All rights reserved.
