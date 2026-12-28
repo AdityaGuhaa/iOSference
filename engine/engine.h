@@ -31,8 +31,15 @@ typedef void (*engine_text_fn)(const char * text, void * user_data);
 engine * engine_load(const char * model_path, int n_ctx, int n_threads);
 void     engine_free(engine * e);
 
-// Forget the conversation.
-void engine_reset(engine * e);
+// Replaces the conversation with n earlier turns. If state_path holds the memory saved
+// for exactly these turns it is loaded, otherwise the turns are read again when needed.
+// Pass n = 0 to start a new conversation. Returns true if the saved memory was used.
+bool engine_restore(engine * e, const char * const * messages, const char * const * replies, int n, const char * state_path);
+// Saves the model's memory of the conversation. Returns false if there is nothing to save.
+bool engine_save(engine * e, const char * state_path);
+// Does slow work ahead of the next message: reads restored turns, or drops the oldest
+// turns when the context is nearly full.
+engine_result engine_warm(engine * e);
 void engine_set_threads(engine * e, int n_threads);
 
 // Runs one turn. Blocks until the reply ends. The conversation is kept.

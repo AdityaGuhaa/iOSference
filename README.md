@@ -1,21 +1,29 @@
 # iOSference
 
-A chat app that runs a language model entirely on an iPhone, with no internet needed. It is a SwiftUI app over a small C++ engine built on [llama.cpp](https://github.com/ggml-org/llama.cpp), tuned for the A12 chip in the iPhone XS and XR.
+A private chat app that runs a language model entirely on your iPhone. The internet is only needed once, to download a model. It is a SwiftUI app over a small C++ engine built on [llama.cpp](https://github.com/ggml-org/llama.cpp), tuned for the A12 chip in the iPhone XS and XR.
 
-## What you need
+## Features
 
-- A Mac with Xcode and CMake 3.28 or newer (`brew install cmake`)
-- An iPhone with an A12 chip or newer, running iOS 17 or later. The project does not build for the simulator.
-- An Apple account added to Xcode, for signing
-- A model file (see below). **The model is not included in this repo.**
+- Choose between two models and download them inside the app
+- Keep several chats, stored only on the phone and left out of backups
+- Stop a reply at any time, and pick up old chats where you left them
 
-## Get the model
+## Models
 
-Download `Qwen3.5-0.8B-Q4_K_M.gguf` (about 530 MB) from [unsloth/Qwen3.5-0.8B-GGUF](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF).
+The models are not included in this repo. The app downloads them from Hugging Face and checks each file before using it.
 
-The engine's chat format and sampling settings are written for Qwen3.5. Other `.gguf` models may load but reply poorly.
+| Model | Download | Good for |
+| --- | --- | --- |
+| [Qwen3.5 0.8B](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF) | 533 MB | Fast replies, quick questions and rewriting |
+| [Qwen3.5 2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) | 1.28 GB | Better answers, but slower |
 
 ## Build and run
+
+You need:
+
+- A Mac with Xcode and CMake 3.28 or newer (`brew install cmake`)
+- An iPhone running iOS 17 or later. The project does not build for the simulator.
+- An Apple account added to Xcode, for signing
 
 1. Clone the repo with llama.cpp included:
 
@@ -36,33 +44,41 @@ The engine's chat format and sampling settings are written for Qwen3.5. Other `.
 
 4. Connect your iPhone, select it as the destination, and run.
 
-5. Add the model in one of two ways:
-   - Copy the `.gguf` file to the iPhone's Files app, then tap **Choose file** in iOSference.
-   - Connect the iPhone to your Mac, select it in Finder, open the **Files** tab, and drag the `.gguf` file onto iOSference. Then tap **Check again** in the app.
+5. In the app, choose a model, download it, and tap **Continue**.
 
 ## Test the engine on a Mac
 
-You can try the engine without a phone. The arguments are the model, the context size, and one or more messages:
+You can try the engine without a phone. Download one of the `Q4_K_M.gguf` files linked above, then build the Mac tools:
 
 ```bash
 engine/build.sh mac
+```
+
+Chat from the command line. The arguments are the model, the context size, and one or more messages:
+
+```bash
 build/mac/engine-cli path/to/Qwen3.5-0.8B-Q4_K_M.gguf 4096 "What is the capital of France?" "And of Japan?"
 ```
 
-## Measure speed on the phone
+Run the behaviour checks. The second argument is a temporary file, which is overwritten and then deleted:
 
-Add `--bench` to the launch arguments in the Xcode scheme and run. The app prints prompt and reply speeds for 2, 3, 4 and 6 threads to the console, then quits.
+```bash
+build/mac/engine-test path/to/Qwen3.5-0.8B-Q4_K_M.gguf /tmp/engine-test.state
+```
+
+The checks ask a real model, so its wording varies and one can occasionally fail by chance. Run them again before looking for a bug.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `iOSference/` | The SwiftUI app |
-| `engine/` | The C++ engine, its C interface, the Mac test tool and the build script |
+| `engine/` | The C++ engine, its C interface, the Mac tools and the build script |
 | `vendor/llama.cpp` | llama.cpp, as a submodule pinned to a tested commit |
 
 ## How it works
 
 - **CPU only.** The A12's GPU lacks features llama.cpp needs, so Metal is off.
-- **Two threads.** The A12 has two fast cores, and the slower ones would hold them back.
-- **4,096-token context.** When a conversation fills it, the oldest turns are dropped and the recent ones are replayed.
+- **Two threads.** The A12 has two fast cores, and more threads do not help.
+- **8,192-token context.** When a chat gets close to the limit, the oldest turns are dropped from the model's memory. They stay visible in the chat.
+- **Saved memory.** The model's memory of recent chats is cached, so reopening one does not mean reading it all again.

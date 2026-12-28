@@ -12,6 +12,6 @@ ios)
     ;;
 mac)
     cmake -S engine -B build/mac -DCMAKE_BUILD_TYPE=Release
-    cmake --build build/mac --target engine-cli -j "$jobs"
+    cmake --build build/mac --target engine-cli engine-test -j "$jobs"
     ;;
 esac

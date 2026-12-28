@@ -15,6 +15,8 @@ namespace {
 constexpr int BATCH = 256;
 // Room kept free for the reply when a message is added.
 constexpr int REPLY_RESERVE = 512;
+// engine_warm trims the conversation when less than this is left.
+constexpr int WARM_RESERVE = 1536;
 
 // Qwen3.5 answers directly when the think block is already closed.
 const char * USER_OPEN = "<|im_start|>user\n";
@@ -44,7 +46,7 @@ struct engine {
     // The model has recurrent layers, so its memory cannot be rewound to an earlier
     // token. Tokens are only appended; anything else replays recent turns from here.
     std::vector<tokens> turns;
-    int n_past = 0;
+    tokens fed; // everything the model's memory holds
     bool needs_replay = false;
     std::atomic<bool> cancel{false};
 
@@ -68,8 +70,34 @@ struct engine {
 
     void clear_memory() {
         llama_memory_clear(llama_get_memory(ctx), true);
-        n_past = 0;
+        fed.clear();
         needs_replay = false;
+    }
+
+    int n_past() const { return (int) fed.size(); }
+
+    tokens open_turn(const char * message) const {
+        // The message is tokenized without special tokens, so typed markers stay plain text.
+        tokens turn = tokenize(USER_OPEN, true);
+        const tokens body = tokenize(message, false);
+        const tokens open = tokenize(REPLY_OPEN, true);
+        turn.insert(turn.end(), body.begin(), body.end());
+        turn.insert(turn.end(), open.begin(), open.end());
+        return turn;
+    }
+
+    // Clears the memory and returns the newest turns that fit in a quarter of the
+    // context, ready to be read again. Older turns are forgotten.
+    tokens begin_replay() {
+        const int limit = (int) llama_n_ctx(ctx) / 4;
+        size_t first = turns.size();
+        int kept = 0;
+        while (first > 0 && kept + (int) turns[first - 1].size() <= limit) kept += (int) turns[--first].size();
+        turns.erase(turns.begin(), turns.begin() + first);
+        clear_memory();
+        tokens out;
+        for (const auto & t : turns) out.insert(out.end(), t.begin(), t.end());
+        return out;
     }
 
     engine_result feed(tokens & t) {
@@ -77,7 +105,7 @@ struct engine {
             if (cancel) return ENGINE_CANCELLED;
             const int n = (int) std::min<size_t>(BATCH, t.size() - i);
             if (llama_decode(ctx, llama_batch_get_one(t.data() + i, n)) != 0) return ENGINE_FAILED;
-            n_past += n;
+            fed.insert(fed.end(), t.begin() + i, t.begin() + i + n);
         }
         return ENGINE_OK;
     }
@@ -128,9 +156,49 @@ void engine_free(engine * e) {
     delete e;
 }
 
-void engine_reset(engine * e) {
+bool engine_restore(engine * e, const char * const * messages, const char * const * replies, int n, const char * path) {
     e->turns.clear();
     e->clear_memory();
+    const tokens close = e->tokenize(TURN_CLOSE, true);
+    for (int i = 0; i < n; ++i) {
+        tokens turn = e->open_turn(messages[i]);
+        const tokens reply = e->tokenize(replies[i], false);
+        turn.insert(turn.end(), reply.begin(), reply.end());
+        turn.insert(turn.end(), close.begin(), close.end());
+        e->turns.push_back(std::move(turn));
+    }
+    if (n == 0) return false;
+
+    if (path) {
+        tokens saved(llama_n_ctx(e->ctx));
+        size_t count = 0;
+        if (llama_state_seq_load_file(e->ctx, path, 0, saved.data(), saved.size(), &count) > 0 && count > 0) {
+            saved.resize(count);
+            e->fed = std::move(saved);
+            return true;
+        }
+        e->clear_memory();
+    }
+    e->needs_replay = true;
+    return false;
+}
+
+bool engine_save(engine * e, const char * path) {
+    if (e->needs_replay || e->fed.empty()) return false;
+    const std::string part = std::string(path) + ".part";
+    if (llama_state_seq_save_file(e->ctx, part.c_str(), 0, e->fed.data(), e->fed.size()) == 0) {
+        remove(part.c_str());
+        return false;
+    }
+    return rename(part.c_str(), path) == 0;
+}
+
+engine_result engine_warm(engine * e) {
+    if (!e->needs_replay && e->n_past() + WARM_RESERVE <= (int) llama_n_ctx(e->ctx)) return ENGINE_OK;
+    tokens input = e->begin_replay();
+    const engine_result r = e->feed(input);
+    e->needs_replay = r != ENGINE_OK;
+    return r;
 }
 
 void engine_set_threads(engine * e, int n) { llama_set_n_threads(e->ctx, n, n); }
@@ -143,29 +211,21 @@ engine_result engine_chat(engine * e, const char * message, int max_tokens,
     *stats = {};
     stats->context_size = n_ctx;
 
-    // The message is tokenized without special tokens, so typed markers stay plain text.
-    tokens turn = e->tokenize(USER_OPEN, true);
-    const tokens body = e->tokenize(message, false);
-    const tokens open = e->tokenize(REPLY_OPEN, true);
-    turn.insert(turn.end(), body.begin(), body.end());
-    turn.insert(turn.end(), open.begin(), open.end());
+    tokens turn = e->open_turn(message);
     const int turn_size = (int) turn.size();
     if (turn_size + REPLY_RESERVE > n_ctx) return ENGINE_TOO_LONG;
 
     tokens input;
-    if (e->needs_replay || e->n_past + turn_size + REPLY_RESERVE > n_ctx) {
-        // Keep the newest turns that fit in half of the context.
-        size_t first = e->turns.size();
-        int kept = turn_size;
-        while (first > 0 && kept + (int) e->turns[first - 1].size() <= n_ctx / 2) {
-            kept += (int) e->turns[--first].size();
+    const tokens close = e->tokenize(TURN_CLOSE, true);
+    if (e->needs_replay || e->n_past() + (int) close.size() + turn_size + REPLY_RESERVE > n_ctx) {
+        input = e->begin_replay();
+        if ((int) input.size() + turn_size + REPLY_RESERVE > n_ctx) {
+            e->turns.clear();
+            input.clear();
         }
-        e->turns.erase(e->turns.begin(), e->turns.begin() + first);
-        e->clear_memory();
-        for (const auto & t : e->turns) input.insert(input.end(), t.begin(), t.end());
-    } else if (!e->turns.empty()) {
-        // The end marker of the last reply was never fed to the model.
-        input = e->tokenize(TURN_CLOSE, true);
+    } else if (!e->fed.empty() && !(e->fed.size() >= close.size() && std::equal(close.begin(), close.end(), e->fed.end() - close.size()))) {
+        // The end marker of the last reply is only fed once the next message arrives.
+        input = close;
     }
     input.insert(input.end(), turn.begin(), turn.end());
 
@@ -183,7 +243,7 @@ engine_result engine_chat(engine * e, const char * message, int max_tokens,
     llama_sampler_reset(e->sampler);
     engine_result result = ENGINE_OK;
     std::string pending;
-    while (stats->gen_tokens < max_tokens && e->n_past < n_ctx) {
+    while (stats->gen_tokens < max_tokens && e->n_past() < n_ctx) {
         if (e->cancel) { result = ENGINE_CANCELLED; break; }
         llama_token t = llama_sampler_sample(e->sampler, e->ctx, -1);
         if (llama_vocab_is_eog(e->vocab, t)) break;
@@ -193,7 +253,7 @@ engine_result engine_chat(engine * e, const char * message, int max_tokens,
             result = ENGINE_FAILED;
             break;
         }
-        e->n_past++;
+        e->fed.push_back(t);
         stats->gen_tokens++;
         turn.push_back(t);
 
@@ -205,9 +265,13 @@ engine_result engine_chat(engine * e, const char * message, int max_tokens,
         }
     }
     stats->gen_ms = (llama_time_us() - t1) / 1000.0;
-    stats->context_used = e->n_past;
+    stats->context_used = e->n_past();
 
-    const tokens close = e->tokenize(TURN_CLOSE, true);
+    if (stats->gen_tokens == 0) {
+        // Nothing was said, so the message does not become part of the conversation.
+        e->needs_replay = true;
+        return result;
+    }
     turn.insert(turn.end(), close.begin(), close.end());
     e->turns.push_back(std::move(turn));
     return result;

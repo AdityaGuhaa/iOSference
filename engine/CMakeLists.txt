@@ -30,4 +30,6 @@ target_compile_options(engine PRIVATE -Wall -Wextra -Wno-deprecated-declarations
 if (NOT IOS)
     add_executable(engine-cli cli.cpp)
     target_link_libraries(engine-cli PRIVATE engine)
+    add_executable(engine-test test.cpp)
+    target_link_libraries(engine-test PRIVATE engine)
 endif()

@@ -1,136 +1,178 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ChatView: View {
-    @Bindable var chat: ChatModel
+    @Environment(AppModel.self) private var app
+    let chat: Chat
     @State private var draft = ""
-    @State private var importing = false
     @FocusState private var typing: Bool
 
+    private var isReplying: Bool { app.replying == chat.id }
+    private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        NavigationStack {
-            content
-                .navigationTitle("iOSference")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    Button("New chat", systemImage: "square.and.pencil", action: chat.newChat)
-                        .disabled(chat.phase != .ready || chat.messages.isEmpty)
+        messages
+            .safeAreaInset(edge: .bottom) { composer }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) { heading }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("New Chat", systemImage: "square.and.pencil") { app.startChat() }
+                        .disabled(chat.messages.isEmpty)
                 }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "gguf") ?? .data, .data]) { result in
-            if case .success(let url) = result { Task { await chat.importModel(from: url) } }
-        }
-        .alert("Couldn't reply", isPresented: Binding(get: { chat.errorText != nil }, set: { if !$0 { chat.errorText = nil } })) {
-            Button("OK") {}
-        } message: {
-            Text(chat.errorText ?? "")
-        }
+            }
+            .task { app.prepare(chat) }
+            .sensoryFeedback(.impact(weight: .light), trigger: isReplying)
     }
 
-    @ViewBuilder private var content: some View {
-        switch chat.phase {
-        case .loading:
-            ProgressView("Loading model…")
-        case .noModel:
-            ContentUnavailableView {
-                Label("No model yet", systemImage: "shippingbox")
-            } description: {
-                Text("Choose a .gguf file, or copy one into this app from Finder on your Mac.")
-            } actions: {
-                Button("Choose file") { importing = true }.buttonStyle(.borderedProminent)
-                Button("Check again") { Task { await chat.loadModel() } }
-            }
-        case .failed(let reason):
-            ContentUnavailableView {
-                Label("Couldn't load the model", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(reason)
-            } actions: {
-                Button("Try again") { Task { await chat.loadModel() } }.buttonStyle(.borderedProminent)
-            }
-        case .ready, .replying:
-            conversation.safeAreaInset(edge: .bottom) { composer }
+    private var heading: some View {
+        VStack(spacing: 1) {
+            Text(chat.title).font(.headline).lineLimit(1)
+            Text(chat.contextUsed == 0 ? "\(app.active?.name ?? "") \(app.active?.size ?? "")"
+                 : "\(chat.contextUsed.formatted()) of \(Int(LLM.context).formatted()) tokens")
+                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
         }
+        .frame(maxWidth: 220)
     }
 
-    private var conversation: some View {
-        ScrollView {
-            LazyVStack(spacing: 14) {
-                ForEach(chat.messages) { MessageRow(message: $0) }
+    @ViewBuilder private var messages: some View {
+        if chat.messages.isEmpty {
+            VStack(spacing: 28) {
+                Image(.logo).resizable().scaledToFit().frame(width: 84).accessibilityHidden(true)
+                Text("How can I help?").font(.title2.bold())
+                VStack(spacing: 10) {
+                    ForEach(["Rewrite this to sound friendlier: ", "Explain in simple words: ", "Give me five ideas for "], id: \.self) { start in
+                        Button { draft = start; typing = true } label: {
+                            Text(start.trimmingCharacters(in: .init(charactersIn: ": ")) + "…")
+                                .font(.subheadline)
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .background(Color(.secondarySystemBackground), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
-            .padding()
-        }
-        .defaultScrollAnchor(.bottom)
-        .scrollDismissesKeyboard(.interactively)
-        .overlay {
-            if chat.messages.isEmpty {
-                ContentUnavailableView("Ask anything", systemImage: "bubble.left.and.text.bubble.right",
-                                       description: Text("\(chat.modelName) runs on this phone, with no internet needed."))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(.rect)
+            .onTapGesture { typing = false }
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 20) {
+                    ForEach(chat.messages) { message in
+                        MessageRow(message: message, isLast: message.id == chat.messages.last?.id, isReplying: isReplying)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
             }
+            .startsAtLatestMessage()
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
+        HStack(alignment: .bottom, spacing: 6) {
             TextField("Message", text: $draft, axis: .vertical)
-                .lineLimit(1...5)
+                .lineLimit(1...6)
                 .focused($typing)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 20))
-            if chat.phase == .replying {
-                Button("Stop", systemImage: "stop.circle.fill", action: chat.stop)
-                    .labelStyle(.iconOnly).font(.system(size: 34))
-            } else {
-                Button("Send", systemImage: "arrow.up.circle.fill", action: send)
-                    .labelStyle(.iconOnly).font(.system(size: 34))
-                    .disabled(trimmed.isEmpty)
+                .padding(.leading, 18)
+                .padding(.vertical, 12)
+            Button(isReplying ? "Stop" : "Send", systemImage: isReplying ? "stop.fill" : "arrow.up") {
+                isReplying ? app.stop() : send()
             }
+            .labelStyle(.iconOnly)
+            .font(.system(size: isReplying ? 14 : 17, weight: .bold))
+            .contentTransition(.symbolEffect(.replace))
+            .foregroundStyle(Color(.systemBackground))
+            .frame(width: 34, height: 34)
+            .background(.primary, in: .circle)
+            .opacity(isReplying || !text.isEmpty ? 1 : 0.25)
+            .disabled(!isReplying && (text.isEmpty || app.replying != nil))
+            .padding(6)
         }
-        .padding(.horizontal)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 24, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color(.separator).opacity(0.5), lineWidth: 0.5) }
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.bar)
+        .background(Color(.systemBackground))
     }
 
-    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-
     private func send() {
-        let text = trimmed
+        let message = text
         draft = ""
-        Task { await chat.send(text) }
+        Task {
+            if await !app.send(message, in: chat), draft.isEmpty { draft = message }
+        }
+    }
+}
+
+private extension View {
+    /// Opens at the newest message and follows a reply as it grows.
+    @ViewBuilder func startsAtLatestMessage() -> some View {
+        if #available(iOS 18, *) {
+            defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(.bottom, for: .sizeChanges)
+        } else {
+            defaultScrollAnchor(.bottom)
+        }
     }
 }
 
 private struct MessageRow: View {
     let message: Message
+    let isLast: Bool
+    let isReplying: Bool
 
     var body: some View {
-        if message.role == .user {
-            Text(message.text)
-                .textSelection(.enabled)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .foregroundStyle(.white)
-                .background(Color.accentColor, in: .rect(cornerRadius: 18))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 48)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                if message.text.isEmpty && message.speed == nil {
-                    ProgressView()
-                } else {
-                    Text(formatted).textSelection(.enabled)
+        Group {
+            if message.role == .user {
+                Text(message.text)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .foregroundStyle(Color(.systemBackground))
+                    .background(.primary, in: .rect(cornerRadius: 20, style: .continuous))
+                    .contentShape(.contextMenuPreview, .rect(cornerRadius: 20, style: .continuous))
+                    .contextMenu { copy }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.leading, 56)
+            } else if message.text.isEmpty {
+                WaitingView().frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    MarkdownText(message.text)
+                    if isLast, !isReplying, let speed = message.tokensPerSecond {
+                        Text("\(speed.formatted(.number.precision(.fractionLength(1)))) tokens per second")
+                            .font(.caption).foregroundStyle(.tertiary)
+                    }
                 }
-                if let speed = message.speed {
-                    Text(speed).font(.caption).foregroundStyle(.secondary)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+                .contextMenu { copy }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var formatted: AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: message.text, options: options)) ?? AttributedString(message.text)
+    private var copy: some View {
+        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+    }
+}
+
+/// Shown until the first word arrives. Long chats have to be read first, so it says so.
+private struct WaitingView: View {
+    @State private var isSlow = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "ellipsis")
+                .font(.title2.weight(.bold))
+                .symbolEffect(.variableColor.iterative)
+            if isSlow { Text("Reading the conversation…").font(.subheadline).transition(.opacity) }
+        }
+        .foregroundStyle(.secondary)
+        .frame(height: 24)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Thinking")
+        .task {
+            try? await Task.sleep(for: .seconds(4))
+            withAnimation { isSlow = true }
+        }
     }
 }
