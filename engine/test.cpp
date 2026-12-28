@@ -57,7 +57,7 @@ int main(int argc, char ** argv) {
     for (int i = 0; i < 5; ++i) { engine_restore(e, qs, as, 1, state); right += has(ask(e, ask_code), "7342"); }
     check(right == 5, "remembers after a damaged file, 5 times of 5");
 
-    r = ask(e, "Count from 1 to 60, separated by commas.", 200, 12);
+    r = ask(e, "Count from 1 to 60, separated by commas.", 200, 5);
     check(r.result == ENGINE_CANCELLED, "stops mid reply");
     std::string filler;
     for (int i = 0; i < 90; ++i) filler += "The river bends past the old mill where the miller counts sacks of grain. ";

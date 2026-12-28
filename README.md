@@ -80,8 +80,6 @@ To include the image checks, add a vision file and a picture of a red circle wit
 build/mac/engine-test path/to/Qwen3.5-0.8B-Q4_K_M.gguf /tmp/engine-test.state path/to/vision.gguf path/to/picture.png
 ```
 
-Known issue: with the 0.8B model, "stops mid reply" fails because the model finishes its reply before the check stops it. Stopping itself works.
-
 ## Layout
 
 | Path | Contents |
