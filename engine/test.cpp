@@ -1,7 +1,10 @@
 // Behaviour checks: engine-test model.gguf state-file [vision.gguf picture]
+// Set ENGINE_CPU to keep it off the GPU.
 #include "engine.h"
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,7 +29,9 @@ int main(int argc, char ** argv) {
     if (argc < 3) return 2;
     const char * state = argv[2];
     remove(state);
-    engine * e = engine_load(argv[1], 8192, 4);
+    const bool gpu = engine_gpu_available() && !getenv("ENGINE_CPU");
+    printf("      running on the %s\n", gpu ? "GPU" : "CPU");
+    engine * e = engine_load(argv[1], 8192, 4, gpu);
     if (!e) { puts("load failed"); return 1; }
     const std::string q1 = "The locker code is 7342. Reply with OK.", ask_code = "What is the locker code? Reply with the number only.";
 
@@ -66,6 +71,36 @@ int main(int argc, char ** argv) {
     r = ask(e, filler, 20); t.join();
     check(r.result == ENGINE_CANCELLED && r.stats.gen_tokens == 0, "stops while reading");
     check(has(ask(e, ask_code), "7342"), "remembers after a stopped message");
+
+    // Leaving the app: the GPU must go quiet, and the reply must carry on afterwards.
+    {
+        struct watch { std::atomic<int> pieces{0}; } w;
+        engine_restore(e, nullptr, nullptr, 0, nullptr); // a fresh chat reliably gets a long reply
+        engine_clear_cancel(e);
+        const engine_message count{"Count from 1 to 40, separated by commas.", nullptr, 0, false};
+        engine_stats stats; engine_result result = ENGINE_FAILED;
+        std::thread reply_thread([&] { result = engine_chat(e, &count, 200, [](const char *, void * u) { ((watch *) u)->pieces++; }, &w, &stats); });
+        while (w.pieces < 5) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        engine_pause();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50)); // the finished step may still be reported
+        const int at_pause = w.pieces;
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        const int later = w.pieces;
+        check(gpu ? later <= at_pause + 1 : later > at_pause, gpu ? "pauses while the app is away" : "carries on while the app is away");
+        engine_resume();
+        reply_thread.join();
+        check(result == ENGINE_OK && w.pieces > later, "finishes the reply after the app is back");
+
+        engine_restore(e, qs, as, 1, nullptr);
+        engine_pause();
+        check(engine_warm(e) == (gpu ? ENGINE_CANCELLED : ENGINE_OK), "never waits to warm up while the app is away");
+        std::thread stopper([&] { std::this_thread::sleep_for(std::chrono::milliseconds(200)); engine_cancel(e); });
+        r = ask(e, "Count from 1 to 60, separated by commas.", 200);
+        stopper.join();
+        check(r.result == ENGINE_CANCELLED, "stops while paused");
+        engine_resume();
+        check(has(ask(e, ask_code), "7342"), "remembers after a pause");
+    }
 
     int peak = 0; bool ok = true;
     for (int i = 0; i < 6; ++i) { r = ask(e, filler, 30); ok &= r.result == ENGINE_OK; peak = std::max(peak, r.stats.context_used); }

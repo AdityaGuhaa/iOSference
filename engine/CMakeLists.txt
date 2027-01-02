@@ -4,11 +4,12 @@ project(engine C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-# The A12 GPU lacks the SIMD-group features llama.cpp needs, so this is a CPU build.
+# Metal is built in, but only used where engine_gpu_available says so. The A12 stays on the CPU.
 # armv8.2-a+fp16 is a safe subset of the A12 (no dotprod, no i8mm).
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16" CACHE STRING "" FORCE)
-set(GGML_METAL OFF CACHE BOOL "" FORCE)
+set(GGML_METAL ON CACHE BOOL "" FORCE)
+set(GGML_METAL_EMBED_LIBRARY ON CACHE BOOL "" FORCE) # keeps the GPU code inside the library
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_ACCELERATE ON CACHE BOOL "" FORCE)
 set(GGML_BLAS ON CACHE BOOL "" FORCE)
@@ -31,9 +32,9 @@ set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
 add_subdirectory(${LLAMA_DIR}/vendor vendor)
 add_subdirectory(${LLAMA_DIR}/tools/mtmd mtmd)
 
-add_library(engine STATIC engine.cpp shrink.cpp)
+add_library(engine STATIC engine.cpp shrink.cpp gpu.m)
 target_include_directories(engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(engine PUBLIC llama mtmd)
+target_link_libraries(engine PUBLIC llama mtmd "-framework Metal" "-framework Foundation")
 target_compile_options(engine PRIVATE -Wall -Wextra -Wno-deprecated-declarations)
 
 if (NOT IOS)

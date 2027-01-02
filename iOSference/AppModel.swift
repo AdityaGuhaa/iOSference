@@ -126,7 +126,14 @@ final class AppModel {
         llm?.stop()
     }
 
+    /// Carries on with the reply, or with the preparation that leaving the app cut short.
+    func enteredForeground() {
+        LLM.resume()
+        if replying == nil, loaded != nil { enqueue { [self] in await llm?.warm() } }
+    }
+
     func enteredBackground() {
+        LLM.pause()
         let task = UIApplication.shared.beginBackgroundTask()
         if let id = replying, let chat = chats.chat(id) { try? chats.save(chat) }
         Task {

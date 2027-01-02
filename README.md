@@ -82,6 +82,8 @@ Run the behaviour checks. The second argument is a temporary file, which is over
 build/mac/engine-test path/to/Qwen3.5-0.8B-Q4_K_M.gguf /tmp/engine-test.state
 ```
 
+Both tools use the Mac's GPU. Set `ENGINE_CPU=1` to run them on the CPU, as on an iPhone XS.
+
 To include the image checks, add a vision file and a picture of a red circle with the word TIGER in it:
 
 ```bash
@@ -98,8 +100,9 @@ build/mac/engine-test path/to/Qwen3.5-0.8B-Q4_K_M.gguf /tmp/engine-test.state pa
 
 ## How it works
 
-- **CPU only.** The A12's GPU lacks features llama.cpp needs, so Metal is off.
-- **Two threads.** The A12 has two fast cores, and more threads do not help.
+- **GPU on the iPhone 12 and newer.** The app checks the GPU when it starts. The iPhone XS and 11 use the CPU, because their GPUs lack features llama.cpp needs.
+- **Paused in the background.** iOS does not allow GPU work while the app is off screen, so a reply waits and carries on when you come back.
+- **Two CPU threads.** The A12 has two fast cores, and more threads do not help.
 - **8,192-token context.** When a chat gets close to the limit, the oldest turns are dropped from the model's memory. They stay visible in the chat.
 - **Images and documents.** You can add up to three to a message. Photos are shrunk and read by the model. Only a document's text is used, and long documents are cut to the part that fits, which the chat shows.
 - **Saved memory.** The model's memory of recent chats is cached, so reopening one does not mean reading it all again.

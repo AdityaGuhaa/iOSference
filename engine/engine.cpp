@@ -1,11 +1,15 @@
 #include "engine.h"
+#include "ggml-backend.h"
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <mutex>
@@ -47,6 +51,16 @@ struct turn_t {
     }
 };
 
+// Keeps GPU work out of the background. Shared by all engines, so a model that is still
+// loading when the app leaves the screen is covered too.
+struct {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool paused = false;
+    int busy = 0;
+} gate;
+constexpr auto PAUSE_LIMIT = std::chrono::seconds(4); // iOS ends apps that take 5 to leave the screen
+
 void log_warnings(ggml_log_level level, const char * text, void *) {
     if (level >= GGML_LOG_LEVEL_WARN && level != GGML_LOG_LEVEL_CONT) fputs(text, stderr);
 }
@@ -68,6 +82,10 @@ size_t complete_utf8(const std::string & s) {
 struct engine {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
+    llama_context_params ctx_params = {};
+    bool gpu = false;
+    // After a failed step the GPU side of the context refuses all further work.
+    bool ctx_broken = false;
     llama_sampler * sampler = nullptr;
     const llama_vocab * vocab = nullptr;
 
@@ -81,6 +99,7 @@ struct engine {
     bool needs_replay = false;
     std::atomic<bool> cancel{false};
     std::atomic<int> read{0}, to_read{0};
+    int64_t paused_us = 0; // time spent waiting in begin_step
     std::string vision_path;
     mtmd_context * vision = nullptr;
 
@@ -102,7 +121,38 @@ struct engine {
         return out;
     }
 
+    // Call around all work that may use the GPU. Returns false if the work must not start.
+    bool begin_step(bool wait) {
+        if (!gpu) return !cancel;
+        std::unique_lock<std::mutex> lock(gate.mutex);
+        if (gate.paused && wait) {
+            const int64_t start = llama_time_us();
+            gate.changed.wait(lock, [this] { return !gate.paused || cancel; });
+            paused_us += llama_time_us() - start;
+        }
+        if (gate.paused || cancel) return false;
+        gate.busy++;
+        return true;
+    }
+
+    void end_step() {
+        if (!gpu) return;
+        llama_synchronize(ctx); // decoding returns before the GPU is done
+        {
+            std::lock_guard<std::mutex> lock(gate.mutex);
+            gate.busy--;
+        }
+        gate.changed.notify_all();
+    }
+
     void clear_memory() {
+        if (ctx_broken) {
+            if (llama_context * fresh = llama_init_from_model(model, ctx_params)) {
+                llama_free(ctx);
+                ctx = fresh;
+                ctx_broken = false;
+            }
+        }
         llama_memory_clear(llama_get_memory(ctx), true);
         fed.clear();
         pos = 0;
@@ -154,7 +204,10 @@ struct engine {
         for (int i = 0; i < n; ++i) at[i] = pos + i;
         llama_batch batch = llama_batch_get_one(t, n);
         batch.pos = at.data();
-        if (llama_decode(ctx, batch) != 0) return false;
+        if (llama_decode(ctx, batch) != 0) {
+            ctx_broken = gpu;
+            return false;
+        }
         fed.insert(fed.end(), t, t + n);
         pos += n;
         return true;
@@ -163,7 +216,7 @@ struct engine {
     bool open_vision() {
         if (vision) return true;
         auto p = mtmd_context_params_default();
-        p.use_gpu = false;
+        p.use_gpu = gpu;
         p.print_timings = false;
         p.warmup = false;
         p.n_threads = llama_n_threads(ctx);
@@ -192,6 +245,8 @@ struct engine {
             if (ok) {
                 fed.insert(fed.end(), mtmd_helper_get_n_tokens(chunks), LLAMA_TOKEN_NULL);
                 pos = next;
+            } else {
+                ctx_broken = gpu;
             }
         }
         mtmd_input_chunks_free(chunks);
@@ -199,7 +254,8 @@ struct engine {
         return ok;
     }
 
-    engine_result feed(segments & parts) {
+    // If the GPU is paused, this waits or else gives up.
+    engine_result feed(segments & parts, bool wait) {
         int total = 0;
         for (const auto & p : parts) total += p.cells();
         read = 0;
@@ -207,14 +263,22 @@ struct engine {
         engine_result result = ENGINE_OK;
         for (auto & p : parts) {
             if (!p.image.empty()) {
-                if (cancel) result = ENGINE_CANCELLED;
-                else if (!decode_image(p.image)) result = ENGINE_FAILED;
+                if (!begin_step(wait)) {
+                    result = ENGINE_CANCELLED;
+                } else {
+                    if (!decode_image(p.image)) result = ENGINE_FAILED;
+                    end_step();
+                }
                 read += p.cells();
             }
             for (size_t i = 0; i < p.text.size() && result == ENGINE_OK; i += BATCH) {
                 const int n = (int) std::min<size_t>(BATCH, p.text.size() - i);
-                if (cancel) result = ENGINE_CANCELLED;
-                else if (!decode(p.text.data() + i, n)) result = ENGINE_FAILED;
+                if (!begin_step(wait)) {
+                    result = ENGINE_CANCELLED;
+                } else {
+                    if (!decode(p.text.data() + i, n)) result = ENGINE_FAILED;
+                    end_step();
+                }
                 read += n;
             }
             if (result != ENGINE_OK) break;
@@ -224,18 +288,30 @@ struct engine {
     }
 };
 
-engine * engine_load(const char * path, int n_ctx, int n_threads) {
+void engine_prepare(void) {
     static std::once_flag once;
     std::call_once(once, [] {
         llama_log_set(log_warnings, nullptr);
         mtmd_helper_log_set(log_warnings, nullptr);
+        // Without this llama.cpp prepares any GPU it finds, even one that will not be used.
+        if (!engine_gpu_available()) setenv("GGML_METAL_DEVICES", "0", 1);
+        // Otherwise the weights are pinned in memory, which iOS could not evict.
+        setenv("GGML_METAL_NO_RESIDENCY", "1", 1);
         llama_backend_init();
+        ggml_backend_dev_count(); // finds the devices, which is the slow part
     });
+}
+
+engine * engine_load(const char * path, int n_ctx, int n_threads, bool use_gpu) {
+    engine_prepare();
 
     auto * e = new engine;
+    e->gpu = use_gpu && engine_gpu_available();
 
     auto mp = llama_model_default_params();
-    mp.n_gpu_layers = 0;
+    ggml_backend_dev_t no_devices[] = {nullptr};
+    if (!e->gpu) mp.devices = no_devices;
+    mp.n_gpu_layers = e->gpu ? -1 : 0; // -1 is all of them
     mp.load_mode = LLAMA_LOAD_MODE_MMAP; // weights stay file-backed, which iOS can evict
     e->model = llama_model_load_from_file(path, mp);
     if (!e->model) { engine_free(e); return nullptr; }
@@ -248,6 +324,7 @@ engine * engine_load(const char * path, int n_ctx, int n_threads) {
     cp.n_seq_max = 1;
     cp.n_threads = n_threads;
     cp.n_threads_batch = n_threads;
+    e->ctx_params = cp;
     e->ctx = llama_init_from_model(e->model, cp);
     if (!e->ctx) { engine_free(e); return nullptr; }
 
@@ -329,14 +406,34 @@ bool engine_save(engine * e, const char * path) {
 engine_result engine_warm(engine * e) {
     if (!e->needs_replay && e->n_past() + WARM_RESERVE <= (int) llama_n_ctx(e->ctx)) return ENGINE_OK;
     segments input = e->begin_replay((int) llama_n_ctx(e->ctx) - WARM_RESERVE);
-    const engine_result r = e->feed(input);
+    const engine_result r = e->feed(input, false);
     e->needs_replay = r != ENGINE_OK;
     return r;
 }
 
 void engine_set_threads(engine * e, int n) { llama_set_n_threads(e->ctx, n, n); }
-void engine_cancel(engine * e) { e->cancel = true; }
+void engine_cancel(engine * e) {
+    {
+        std::lock_guard<std::mutex> lock(gate.mutex);
+        e->cancel = true;
+    }
+    gate.changed.notify_all();
+}
 void engine_clear_cancel(engine * e) { e->cancel = false; }
+
+void engine_pause(void) {
+    std::unique_lock<std::mutex> lock(gate.mutex);
+    gate.paused = true;
+    gate.changed.wait_for(lock, PAUSE_LIMIT, [] { return gate.busy == 0; });
+}
+
+void engine_resume(void) {
+    {
+        std::lock_guard<std::mutex> lock(gate.mutex);
+        gate.paused = false;
+    }
+    gate.changed.notify_all();
+}
 
 engine_result engine_chat(engine * e, const engine_message * message, int max_tokens,
                           engine_text_fn on_text, void * user_data, engine_stats * stats) {
@@ -361,7 +458,8 @@ engine_result engine_chat(engine * e, const engine_message * message, int max_to
 
     const int before = e->n_past();
     const int64_t t0 = llama_time_us();
-    const engine_result fed = e->feed(input);
+    e->paused_us = 0;
+    const engine_result fed = e->feed(input, true);
     if (fed != ENGINE_OK) {
         e->needs_replay = true;
         return fed;
@@ -369,17 +467,22 @@ engine_result engine_chat(engine * e, const engine_message * message, int max_to
     llama_synchronize(e->ctx);
     const int64_t t1 = llama_time_us();
     stats->prompt_tokens = e->n_past() - before;
-    stats->prompt_ms = (t1 - t0) / 1000.0;
+    stats->prompt_ms = (t1 - t0 - e->paused_us) / 1000.0;
+    e->paused_us = 0;
 
     llama_sampler_reset(e->sampler);
     engine_result result = ENGINE_OK;
     std::string pending;
     while (stats->gen_tokens < max_tokens && e->n_past() < n_ctx) {
         if (e->cancel) { result = ENGINE_CANCELLED; break; }
+        // Only reads the results of the last step, so it needs no begin_step.
         llama_token t = llama_sampler_sample(e->sampler, e->ctx, -1);
         if (llama_vocab_is_eog(e->vocab, t)) break;
 
-        if (!e->decode(&t, 1)) {
+        if (!e->begin_step(true)) { result = ENGINE_CANCELLED; break; }
+        const bool decoded = e->decode(&t, 1);
+        e->end_step();
+        if (!decoded) {
             e->needs_replay = true;
             result = ENGINE_FAILED;
             break;
@@ -394,7 +497,7 @@ engine_result engine_chat(engine * e, const engine_message * message, int max_to
             pending.erase(0, n);
         }
     }
-    stats->gen_ms = (llama_time_us() - t1) / 1000.0;
+    stats->gen_ms = (llama_time_us() - t1 - e->paused_us) / 1000.0;
     stats->context_used = e->n_past();
 
     if (stats->gen_tokens == 0) {

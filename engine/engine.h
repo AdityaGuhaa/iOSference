@@ -36,7 +36,13 @@ typedef struct {
 // Receives complete UTF-8 text.
 typedef void (*engine_text_fn)(const char * text, void * user_data);
 
-engine * engine_load(const char * model_path, int n_ctx, int n_threads);
+// Whether this device has a GPU that llama.cpp can use well.
+bool     engine_gpu_available(void);
+// Optional. Does the one-off setup that engine_load would otherwise do. On a GPU this takes many
+// seconds the first time after installing, because iOS has to compile the GPU code.
+void     engine_prepare(void);
+// Runs on the GPU if use_gpu is set and the device has a suitable one, otherwise on the CPU.
+engine * engine_load(const char * model_path, int n_ctx, int n_threads, bool use_gpu);
 void     engine_free(engine * e);
 
 // Sets the file that lets the model see images, or NULL. It is only held in memory while an image is read.
@@ -65,6 +71,11 @@ int engine_fit(engine * e, const char * text, int max_tokens);
 
 // Safe to call from any thread. How much of the current input has been read, from 0 to 1.
 float engine_progress(engine * e);
+// iOS does not allow GPU work in the background. engine_pause returns once the step in progress
+// is finished, which takes about a second at most. A reply then waits for engine_resume, and
+// engine_warm gives up. Engines on the CPU carry on. Both are safe to call from any thread.
+void engine_pause(void);
+void engine_resume(void);
 // Safe to call from any thread. Stops the engine_chat call in progress.
 void engine_cancel(engine * e);
 // Call before queueing engine_chat, so that a cancel sent early is not lost.

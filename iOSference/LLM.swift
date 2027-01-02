@@ -27,6 +27,13 @@ final class LLM: @unchecked Sendable {
     static let context: Int32 = 8192
     // The A12 has two fast cores. Measured on an iPhone XS, more threads do not help.
     private static let threads: Int32 = 2
+    /// True on the A14 and newer. Older phones use the CPU.
+    static let usesGPU: Bool = {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CHECK_CPU"] != nil { return false }
+        #endif
+        return engine_gpu_available()
+    }()
 
     private let handle: OpaquePointer
     private let queue: DispatchQueue
@@ -41,11 +48,14 @@ final class LLM: @unchecked Sendable {
         queue.async { engine_free(handle) }
     }
 
+    /// Gets the one-off setup out of the way while the opening screen is showing.
+    static func prepare() { DispatchQueue.global(qos: .userInitiated).async { engine_prepare() } }
+
     static func load(path: String) async throws -> LLM {
         let queue = DispatchQueue(label: "llm", qos: .userInitiated)
         return try await withCheckedThrowingContinuation { done in
             queue.async {
-                if let handle = engine_load(path, context, threads) {
+                if let handle = engine_load(path, context, threads, usesGPU) {
                     done.resume(returning: LLM(handle: handle, queue: queue))
                 } else {
                     done.resume(throwing: Failure.load)
@@ -80,6 +90,9 @@ final class LLM: @unchecked Sendable {
                         }, Unmanaged.passUnretained(sink).toOpaque(), &stats)
                     }
                 }
+                #if DEBUG
+                print("CHECK read \(stats.prompt_tokens) tokens in \(Int(stats.prompt_ms)) ms, wrote \(stats.gen_tokens) in \(Int(stats.gen_ms)) ms, result \(result.rawValue)")
+                #endif
                 switch result {
                 case ENGINE_OK, ENGINE_CANCELLED:
                     stream.yield(.done(stats))
@@ -141,4 +154,13 @@ final class LLM: @unchecked Sendable {
     }
 
     func stop() { engine_cancel(handle) }
+
+    /// iOS does not allow GPU work in the background. Returns when the GPU is idle; a reply waits for `resume`.
+    static func pause() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CHECK_NO_PAUSE"] != nil { return }
+        #endif
+        engine_pause()
+    }
+    static func resume() { engine_resume() }
 }

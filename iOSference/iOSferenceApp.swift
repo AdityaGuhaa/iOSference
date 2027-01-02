@@ -3,16 +3,17 @@ import SwiftUI
 @main
 struct iOSferenceApp: App {
     @State private var app = AppModel()
-    @Environment(\.scenePhase) private var phase
+
+    init() { LLM.prepare() }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(app)
                 .tint(.primary)
-                .onChange(of: phase) { _, phase in
-                    if phase == .background { app.enteredBackground() }
-                }
+                // These arrive while iOS still allows the GPU work in progress to finish.
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in app.enteredBackground() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in app.enteredForeground() }
                 #if DEBUG
                 .task { await DeviceCheck.runIfRequested(app) }
                 #endif

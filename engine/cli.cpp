@@ -1,6 +1,7 @@
 // Mac test harness.
 //   engine-cli model.gguf N_CTX "message" ["message" ...]
 //   engine-cli shrink vision-f16.gguf vision-q8.gguf
+//   Set ENGINE_CPU to keep it off the GPU.
 //   Arguments that start with @ are images for the next message; =file sets the vision file.
 #include "engine.h"
 #include <cstdio>
@@ -11,7 +12,7 @@
 int main(int argc, char ** argv) {
     if (argc == 4 && std::string(argv[1]) == "shrink") return engine_shrink_vision(argv[2], argv[3]) ? 0 : 1;
     if (argc < 4) { fprintf(stderr, "usage: %s model.gguf n_ctx message...\n", argv[0]); return 2; }
-    engine * e = engine_load(argv[1], atoi(argv[2]), 4);
+    engine * e = engine_load(argv[1], atoi(argv[2]), 4, !getenv("ENGINE_CPU"));
     if (!e) { fprintf(stderr, "load failed\n"); return 1; }
     int status = 0;
     std::vector<const char *> images;

@@ -218,6 +218,8 @@
 					"-lc++",
 					"-framework",
 					Accelerate,
+					"-framework",
+					Metal,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.iosference.a12chat;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -253,6 +255,8 @@
 					"-lc++",
 					"-framework",
 					Accelerate,
+					"-framework",
+					Metal,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.iosference.a12chat;
 				PRODUCT_NAME = "$(TARGET_NAME)";

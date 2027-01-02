@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Debug builds only. Launched from the Mac with `--check`, it drives the real app on the
 /// phone, using a separate chat folder, and saves pictures of each screen to tmp/check.
+/// Needs SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG. CHECK_CPU keeps the model off the GPU.
 @MainActor
 enum DeviceCheck {
     private static let folder = URL.temporaryDirectory.appending(path: "check")
@@ -13,6 +14,7 @@ enum DeviceCheck {
 
     static func runIfRequested(_ app: AppModel) async {
         if CommandLine.arguments.contains("--speed") { await speed(app) }
+        if CommandLine.arguments.contains("--leave") { await leave(app) }
         if CommandLine.arguments.contains("--attachments") { await attachments(app) }
         guard CommandLine.arguments.contains("--check") else { return }
         try? FileManager.default.removeItem(at: folder)
@@ -102,6 +104,30 @@ enum DeviceCheck {
             }
             app.delete(chat)
         }
+        print("CHECK done"); fflush(stdout)
+        exit(0)
+    }
+
+    /// Writes a long reply while the Mac opens another app on the phone and then comes back.
+    /// CHECK_NO_PAUSE shows what iOS does to the GPU work otherwise.
+    private static func leave(_ app: AppModel) async {
+        app.chats.use(folder: folder.appending(path: "chats"))
+        await app.open(ModelInfo.all[0])
+        app.startChat()
+        let chat = app.chats.chats[0]
+        let watch = Task {
+            while !Task.isCancelled {
+                print("CHECK \(Date.now.formatted(date: .omitted, time: .standard)) \(UIApplication.shared.applicationState == .background ? "away" : "open"), \(chat.messages.last?.text.count ?? 0) characters"); fflush(stdout)
+                await pause(1)
+            }
+        }
+        let ok = await app.send("Write a long story about a lighthouse keeper, in at least ten paragraphs.", in: chat)
+        watch.cancel()
+        check(ok && app.errorText == nil, "finishes the reply: \(chat.messages.last?.text.count ?? 0) characters at \(chat.messages.last?.tokensPerSecond ?? 0) tokens/s, error \(app.errorText ?? "none")")
+        app.errorText = nil
+        let again = await app.send("What is the capital of France? One word.", in: chat)
+        check(again && chat.messages.last?.text.contains("Paris") == true, "replies afterwards: \(chat.messages.last?.text.prefix(80) ?? ""), error \(app.errorText ?? "none")")
+        for chat in app.chats.history { app.delete(chat) }
         print("CHECK done"); fflush(stdout)
         exit(0)
     }
